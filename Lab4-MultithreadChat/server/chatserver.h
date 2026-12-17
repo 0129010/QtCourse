@@ -5,6 +5,7 @@
 #include <QJsonObject>
 #include <QList>
 #include <QPair>
+#include <QQueue>
 #include <QString>
 #include <QTcpServer>
 #include <QThreadPool>
@@ -49,9 +50,12 @@ private:
         QString name;
         QTcpSocket *socket = nullptr;
         QByteArray buffer;
+        QQueue<QByteArray> pendingLines;
+        bool parseInFlight = false;
         bool loggedIn = false;
     };
 
+    void dispatchNext(ClientInfo *client);
     void handleLogin(ClientInfo *client, const ParsedMessage &message);
     void handleChat(ClientInfo *client, const ParsedMessage &message);
     void handlePrivate(ClientInfo *client, const ParsedMessage &message);

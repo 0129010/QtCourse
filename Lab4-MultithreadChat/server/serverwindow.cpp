@@ -90,6 +90,18 @@ void ServerWindow::autoStart(quint16 port)
     });
 }
 
+void ServerWindow::setLogFile(const QString &path)
+{
+    if (m_logFile.isOpen())
+        m_logFile.close();
+    if (path.isEmpty())
+        return;
+
+    m_logFile.setFileName(path);
+    if (!m_logFile.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text))
+        appendLog(QStringLiteral("[提示] 无法打开日志文件：%1").arg(path));
+}
+
 void ServerWindow::toggleServer()
 {
     if (m_server->isListening()) {
@@ -101,6 +113,7 @@ void ServerWindow::toggleServer()
     }
 
     if (m_server->startListen(static_cast<quint16>(m_portSpin->value()))) {
+        m_hasStarted = true;
         m_startButton->setText(QStringLiteral("停止服务器"));
         m_portSpin->setEnabled(false);
     }
@@ -114,6 +127,9 @@ void ServerWindow::updateStatus()
                                .arg(m_server->serverPort())
                                .arg(m_server->onlineCount()));
         m_statusLabel->setStyleSheet(QStringLiteral("color:#2e7d32;font-weight:bold;"));
+    } else if (m_hasStarted) {
+        m_statusLabel->setText(QStringLiteral("已停止 · 端口 %1").arg(m_portSpin->value()));
+        m_statusLabel->setStyleSheet(QStringLiteral("color:#b26a00;font-weight:bold;"));
     } else {
         m_statusLabel->setText(QStringLiteral("未启动"));
         m_statusLabel->setStyleSheet(QStringLiteral("color:#8a8a8a;font-weight:bold;"));
@@ -122,8 +138,14 @@ void ServerWindow::updateStatus()
 
 void ServerWindow::appendLog(const QString &text)
 {
-    m_logView->appendPlainText(QStringLiteral("[%1] %2")
-                               .arg(QTime::currentTime().toString(QStringLiteral("HH:mm:ss")), text));
+    const QString line = QStringLiteral("[%1] %2")
+            .arg(QTime::currentTime().toString(QStringLiteral("HH:mm:ss")), text);
+    m_logView->appendPlainText(line);
+    if (m_logFile.isOpen()) {
+        m_logFile.write(line.toUtf8());
+        m_logFile.write("\n");
+        m_logFile.flush();
+    }
     updateStatus();
 }
 

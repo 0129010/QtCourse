@@ -127,23 +127,38 @@ void ChatServer::onReadyRead()
         if (line.isEmpty())
             continue;
 
-        // 解析放到线程池，服务器线程只负责收发与路由，保证界面不被阻塞
-        ParseTask *task = new ParseTask(client->id, line, &m_registry);
-        task->setAutoDelete(false);
-        connect(task, &ParseTask::parsed, this,
-                [this, task](const ParsedMessage &message) {
-                    task->deleteLater();
-                    onMessageParsed(message);
-                },
-                Qt::QueuedConnection);
-        connect(task, &ParseTask::failed, this,
-                [this, task](int id, const QString &error) {
-                    task->deleteLater();
-                    onParseFailed(id, error);
-                },
-                Qt::QueuedConnection);
-        m_pool.start(task);
+        // 同一连接内按顺序排队。线程池可以并行处理不同客户端，但同一客户端的
+        // 报文必须一条处理完再取下一条，否则连发消息或登录后立刻发言可能乱序。
+        client->pendingLines.enqueue(line);
     }
+
+    dispatchNext(client);
+}
+
+void ChatServer::dispatchNext(ClientInfo *client)
+{
+    if (!client || client->parseInFlight || client->pendingLines.isEmpty())
+        return;
+
+    const QByteArray line = client->pendingLines.dequeue();
+    client->parseInFlight = true;
+
+    // 解析放到线程池，服务器线程只负责收发与路由，保证界面不被阻塞
+    ParseTask *task = new ParseTask(client->id, line, &m_registry);
+    task->setAutoDelete(false);
+    connect(task, &ParseTask::parsed, this,
+            [this, task](const ParsedMessage &message) {
+                task->deleteLater();
+                onMessageParsed(message);
+            },
+            Qt::QueuedConnection);
+    connect(task, &ParseTask::failed, this,
+            [this, task](int id, const QString &error) {
+                task->deleteLater();
+                onParseFailed(id, error);
+            },
+            Qt::QueuedConnection);
+    m_pool.start(task);
 }
 
 void ChatServer::onDisconnected()
@@ -166,6 +181,7 @@ void ChatServer::onMessageParsed(const ParsedMessage &message)
     if (!client)
         return;
 
+    const int id = client->id;
     if (message.type == QStringLiteral("login"))
         handleLogin(client, message);
     else if (message.type == QStringLiteral("chat"))
@@ -174,8 +190,19 @@ void ChatServer::onMessageParsed(const ParsedMessage &message)
         handlePrivate(client, message);
     else if (message.type == QStringLiteral("logout"))
         handleLogout(client);
-    else
+    else {
         sendError(client->socket, QStringLiteral("未知报文类型：%1").arg(message.type));
+        emit logMessage(QStringLiteral("[错误] #%1 未知报文类型：%2")
+                        .arg(id)
+                        .arg(message.type));
+    }
+
+    // logout 或异常清理可能已经删除该会话，重新查一次再继续下一条
+    ClientInfo *stillAlive = clientById(id);
+    if (stillAlive) {
+        stillAlive->parseInFlight = false;
+        dispatchNext(stillAlive);
+    }
 }
 
 void ChatServer::onParseFailed(int connectionId, const QString &error)
@@ -186,6 +213,8 @@ void ChatServer::onParseFailed(int connectionId, const QString &error)
 
     sendError(client->socket, error);
     emit logMessage(QStringLiteral("[错误] #%1 %2").arg(connectionId).arg(error));
+    client->parseInFlight = false;
+    dispatchNext(client);
 }
 
 void ChatServer::handleLogin(ClientInfo *client, const ParsedMessage &message)
@@ -193,14 +222,19 @@ void ChatServer::handleLogin(ClientInfo *client, const ParsedMessage &message)
     const QString name = message.name.trimmed();
     if (client->loggedIn) {
         sendError(client->socket, QStringLiteral("该连接已登录，请勿重复登录"));
+        emit logMessage(QStringLiteral("[错误] #%1 重复登录被拒绝").arg(client->id));
         return;
     }
     if (name.isEmpty() || name.size() > 16) {
         sendError(client->socket, QStringLiteral("昵称长度必须为 1~16 个字符"));
+        emit logMessage(QStringLiteral("[错误] #%1 昵称长度非法").arg(client->id));
         return;
     }
     if (clientByName(name)) {
         sendError(client->socket, QStringLiteral("昵称“%1”已被占用").arg(name));
+        emit logMessage(QStringLiteral("[错误] #%1 登录失败：昵称“%2”已被占用")
+                        .arg(client->id)
+                        .arg(name));
         return;
     }
 
@@ -228,12 +262,15 @@ void ChatServer::handleChat(ClientInfo *client, const ParsedMessage &message)
 {
     if (!client->loggedIn) {
         sendError(client->socket, QStringLiteral("请先登录再发送消息"));
+        emit logMessage(QStringLiteral("[错误] #%1 未登录发言被拒绝").arg(client->id));
         return;
     }
 
     QString text = message.text.trimmed();
-    if (text.isEmpty())
+    if (text.isEmpty()) {
+        sendError(client->socket, QStringLiteral("消息内容不能为空"));
         return;
+    }
     if (text.size() > 1000)
         text = text.left(1000);
 
@@ -245,12 +282,15 @@ void ChatServer::handleChat(ClientInfo *client, const ParsedMessage &message)
                               {QStringLiteral("text"), text},
                               {QStringLiteral("time"), timestamp()}});
     emit logMessage(QStringLiteral("[广播] %1：%2").arg(client->name, text));
+    // 消息计数变化后刷新在线列表，保证各端列表中的条数一致
+    publishUserList();
 }
 
 void ChatServer::handlePrivate(ClientInfo *client, const ParsedMessage &message)
 {
     if (!client->loggedIn) {
         sendError(client->socket, QStringLiteral("请先登录再发送消息"));
+        emit logMessage(QStringLiteral("[错误] #%1 未登录发言被拒绝").arg(client->id));
         return;
     }
 
@@ -258,12 +298,17 @@ void ChatServer::handlePrivate(ClientInfo *client, const ParsedMessage &message)
     ClientInfo *target = clientByName(targetName);
     if (!target) {
         sendError(client->socket, QStringLiteral("私聊失败：用户“%1”不在线").arg(targetName));
+        emit logMessage(QStringLiteral("[错误] #%1 私聊失败：用户“%2”不在线")
+                        .arg(client->id)
+                        .arg(targetName));
         return;
     }
 
     QString text = message.text.trimmed();
-    if (text.isEmpty())
+    if (text.isEmpty()) {
+        sendError(client->socket, QStringLiteral("消息内容不能为空"));
         return;
+    }
     if (text.size() > 1000)
         text = text.left(1000);
 
@@ -281,6 +326,7 @@ void ChatServer::handlePrivate(ClientInfo *client, const ParsedMessage &message)
         sendJson(client->socket, packet);   // 回显给发送者，便于确认已送达
 
     emit logMessage(QStringLiteral("[私聊] %1 → %2：%3").arg(client->name, target->name, text));
+    publishUserList();
 }
 
 void ChatServer::handleLogout(ClientInfo *client)
