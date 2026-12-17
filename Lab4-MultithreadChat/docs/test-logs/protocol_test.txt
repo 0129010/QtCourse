@@ -1,0 +1,21 @@
+[2026-12-17 23:44:13] 实验四 多线程聊天室 协议与并发测试
+[2026-12-17 23:44:13] 时间：2026-12-17 23:44:13
+[2026-12-17 23:44:13] Python：3.12.14
+[2026-12-17 23:44:13] 服务器：C:\Users\12766\Documents\deepseek-harness\default-workspace\Lab4-MultithreadChat\build\deploy\chatserver.exe
+[2026-12-17 23:44:13] 端口：8899
+[2026-12-17 23:44:13] 服务器日志：C:\Users\12766\Documents\deepseek-harness\default-workspace\Lab4-MultithreadChat\docs\test-logs\server-test.txt
+[2026-12-17 23:44:13] 重启日志：C:\Users\12766\Documents\deepseek-harness\default-workspace\Lab4-MultithreadChat\docs\test-logs\server-restart.txt
+
+[2026-12-17 23:44:14] 服务器启动：C:\Users\12766\Documents\deepseek-harness\default-workspace\Lab4-MultithreadChat\build\deploy\chatserver.exe，端口 8899
+[2026-12-17 23:44:14] PASS T1  3 个客户端同时在线，三端 userlist 均为 张三/李四/王五
+[2026-12-17 23:44:17] PASS T2  张三连发 20 条，三端均收到 20 条且顺序完全一致，无重复
+[2026-12-17 23:44:17] PASS T3  李四主动 logout，其余两端 userlist 变为 张三/王五
+[2026-12-17 23:44:18] PASS T4  强制 RST 王五连接，张三在 6 秒内收到列表更新，服务器未崩溃
+[2026-12-17 23:44:20] PASS T6  三人各并发 20 条，三端均收到 60 条，同一发送者内部顺序正确
+[2026-12-17 23:44:21] PASS T9  张三→赵六私聊仅双方可见，孙八未收到私聊报文
+[2026-12-17 23:44:21] PASS T7  第二个“张三”登录收到错误：昵称“张三”已被占用
+[2026-12-17 23:44:21] PASS T8  未登录发言与非法 JSON 都返回错误，连接保留并成功登录为钱七
+[2026-12-17 23:44:23] PASS T5  服务器停止后重新启动，新客户端周九可重新登录，服务恢复正常
+[2026-12-17 23:44:23] 全部用例通过
+
+[2026-12-17 23:44:23] 总结：通过
