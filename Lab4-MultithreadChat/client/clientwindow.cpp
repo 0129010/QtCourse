@@ -28,7 +28,7 @@ ClientWindow::ClientWindow(QWidget *parent)
     connect(m_socket, &ChatSocket::disconnected, this, &ClientWindow::onDisconnected);
     connect(m_socket, &ChatSocket::socketError, this, &ClientWindow::onSocketError);
     connect(m_socket, &ChatSocket::loginAccepted, this, &ClientWindow::onLoginAccepted);
-    connect(m_socket, &ChatSocket::loginRejected, this, &ClientWindow::onLoginRejected);
+    connect(m_socket, &ChatSocket::serverError, this, &ClientWindow::onServerError);
     connect(m_socket, &ChatSocket::messageReceived, this, &ClientWindow::onMessageReceived);
 
     appendSystem(QStringLiteral("欢迎使用聊天室。填写昵称后点击“连接”即可加入。"));
@@ -123,8 +123,18 @@ bool ClientWindow::eventFilter(QObject *watched, QEvent *event)
 
 void ClientWindow::toggleConnection()
 {
-    if (m_socket->isConnected()) {
+    if (m_socket->isActive()) {
+        m_userDisconnect = true;
+        const bool wasConnected = m_socket->isConnected();
         m_socket->disconnectFromServer();
+        if (!wasConnected) {
+            // 连接尚未建立时点击“断开”：没有 disconnected 信号，需要立即恢复界面
+            m_connectButton->setText(QStringLiteral("连接"));
+            setStatus(QStringLiteral("未连接"), QStringLiteral("#8a8a8a"));
+            appendSystem(QStringLiteral("已取消连接"));
+            m_userDisconnect = false;
+            updateSendEnabled();
+        }
         return;
     }
 
@@ -135,6 +145,8 @@ void ClientWindow::toggleConnection()
         return;
     }
 
+    m_userDisconnect = false;
+    m_loginFailed = false;
     setStatus(QStringLiteral("正在连接…"), QStringLiteral("#1565c0"));
     m_connectButton->setText(QStringLiteral("断开"));
     m_socket->connectToServer(m_hostEdit->text().trimmed(),
@@ -196,9 +208,8 @@ void ClientWindow::runNextPlanStep()
                     m_userList->setCurrentRow(i);
             }
         } else if (op == QStringLiteral("drop")) {
+            // 直接 abort，不发送 logout，模拟客户端进程异常消失
             m_socket->abortConnection();
-            if (m_loggedIn)
-                onDisconnected();
             m_planTimer->stop();
             return;
         }
@@ -209,6 +220,7 @@ void ClientWindow::runNextPlanStep()
 
 void ClientWindow::onConnected()
 {
+    m_loginFailed = false;
     m_socket->sendLogin(m_nameEdit->text().trimmed());
     setStatus(QStringLiteral("已连接，登录中…"), QStringLiteral("#1565c0"));
 }
@@ -216,6 +228,7 @@ void ClientWindow::onConnected()
 void ClientWindow::onLoginAccepted(int id, const QString &name)
 {
     m_loggedIn = true;
+    m_loginFailed = false;
     m_myName = name;
     m_nameEdit->setEnabled(false);
     m_hostEdit->setEnabled(false);
@@ -231,30 +244,52 @@ void ClientWindow::onLoginAccepted(int id, const QString &name)
     }
 }
 
-void ClientWindow::onLoginRejected(const QString &text)
+void ClientWindow::onServerError(const QString &text)
 {
     appendSystem(QStringLiteral("服务器提示：%1").arg(text), QStringLiteral("#c62828"));
-    setStatus(QStringLiteral("登录失败"), QStringLiteral("#c62828"));
+    if (!m_loggedIn) {
+        // 登录阶段被拒绝（昵称重复、昵称非法等）：断开本次连接，让界面回到可重试状态
+        m_loginFailed = true;
+        setStatus(QStringLiteral("登录失败"), QStringLiteral("#c62828"));
+        m_socket->abortConnection();
+    }
 }
 
 void ClientWindow::onDisconnected()
 {
+    const bool loginFailed = m_loginFailed;
+    const bool userDisconnect = m_userDisconnect;
     m_loggedIn = false;
     m_nameEdit->setEnabled(true);
     m_hostEdit->setEnabled(true);
     m_portSpin->setEnabled(true);
     m_connectButton->setText(QStringLiteral("连接"));
     m_userList->clear();
-    setStatus(QStringLiteral("未连接"), QStringLiteral("#8a8a8a"));
-    appendSystem(QStringLiteral("已与服务器断开连接"), QStringLiteral("#c62828"));
+    if (loginFailed) {
+        setStatus(QStringLiteral("登录失败"), QStringLiteral("#c62828"));
+        appendSystem(QStringLiteral("连接已断开，请修改昵称或检查服务器后重试"));
+    } else if (userDisconnect) {
+        setStatus(QStringLiteral("未连接"), QStringLiteral("#8a8a8a"));
+        appendSystem(QStringLiteral("已断开与服务器的连接"));
+    } else {
+        setStatus(QStringLiteral("连接断开"), QStringLiteral("#c62828"));
+        appendSystem(QStringLiteral("与服务器的连接已断开，请检查服务器后重新连接"), QStringLiteral("#c62828"));
+    }
+    m_loginFailed = false;
+    m_userDisconnect = false;
     updateSendEnabled();
 }
 
 void ClientWindow::onSocketError(const QString &text)
 {
-    if (m_socket->isConnected())
+    if (!m_socket->isActive()) {
+        m_connectButton->setText(QStringLiteral("连接"));
+        setStatus(QStringLiteral("连接失败"), QStringLiteral("#c62828"));
+    } else if (m_socket->isConnected()) {
         setStatus(QStringLiteral("连接异常"), QStringLiteral("#c62828"));
+    }
     appendSystem(QStringLiteral("连接提示：%1").arg(text), QStringLiteral("#c62828"));
+    updateSendEnabled();
 }
 
 void ClientWindow::sendMessage()

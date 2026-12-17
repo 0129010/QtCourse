@@ -1,6 +1,7 @@
 #ifndef CHATSOCKET_H
 #define CHATSOCKET_H
 
+#include <QAbstractSocket>
 #include <QByteArray>
 #include <QJsonObject>
 #include <QObject>
@@ -22,6 +23,8 @@ public:
     // 直接断开底层套接字，不发送 logout，用于模拟网络异常断线
     void abortConnection();
     bool isConnected() const;
+    // 连接中、已连接等非空闲状态，用于按钮在“连接/断开”之间切换
+    bool isActive() const;
 
     void sendLogin(const QString &name);
     void sendChat(const QString &text);
@@ -33,18 +36,20 @@ signals:
     void disconnected();
     void socketError(const QString &text);
     void loginAccepted(int id, const QString &name);
-    void loginRejected(const QString &text);
+    // 服务器发来的 error 报文，既可能是登录失败，也可能是私聊对象不在线等
+    void serverError(const QString &text);
     void messageReceived(const QJsonObject &message);
 
 private slots:
     void onReadyRead();
-    void onSocketError();
+    void onSocketError(QAbstractSocket::SocketError error);
 
 private:
     void sendJson(const QJsonObject &obj);
 
     QTcpSocket *m_socket = nullptr;
     QByteArray m_buffer;
+    bool m_manualClose = false;
 };
 
 #endif // CHATSOCKET_H

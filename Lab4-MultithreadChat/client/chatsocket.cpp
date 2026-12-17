@@ -18,12 +18,14 @@ ChatSocket::ChatSocket(QObject *parent)
 void ChatSocket::connectToServer(const QString &host, quint16 port)
 {
     m_buffer.clear();
+    m_manualClose = false;
     m_socket->abort();
     m_socket->connectToHost(host, port);
 }
 
 void ChatSocket::disconnectFromServer()
 {
+    m_manualClose = true;
     if (m_socket->state() == QAbstractSocket::ConnectedState) {
         sendLogout();
         m_socket->flush();
@@ -36,12 +38,18 @@ void ChatSocket::disconnectFromServer()
 void ChatSocket::abortConnection()
 {
     m_buffer.clear();
+    m_manualClose = true;
     m_socket->abort();
 }
 
 bool ChatSocket::isConnected() const
 {
     return m_socket->state() == QAbstractSocket::ConnectedState;
+}
+
+bool ChatSocket::isActive() const
+{
+    return m_socket->state() != QAbstractSocket::UnconnectedState;
 }
 
 void ChatSocket::sendLogin(const QString &name)
@@ -98,20 +106,39 @@ void ChatSocket::onReadyRead()
             emit loginAccepted(obj.value(QStringLiteral("id")).toInt(),
                                obj.value(QStringLiteral("name")).toString());
         } else if (type == QStringLiteral("error")) {
-            emit loginRejected(obj.value(QStringLiteral("text")).toString());
+            emit serverError(obj.value(QStringLiteral("text")).toString());
         } else {
             emit messageReceived(obj);
         }
     }
 }
 
-void ChatSocket::onSocketError()
+void ChatSocket::onSocketError(QAbstractSocket::SocketError error)
 {
-    // 主动断开连接时也会触发该信号，此时对用户给出更准确的提示
-    if (m_socket->state() == QAbstractSocket::UnconnectedState)
-        emit socketError(QStringLiteral("与服务器的连接已断开"));
-    else
-        emit socketError(m_socket->errorString());
+    // 用户主动断开或演示脚本主动 abort 时，不再重复提示底层错误
+    if (m_manualClose)
+        return;
+
+    // 对端关闭时随后还会收到 disconnected，由界面统一提示，避免同一现象弹出两条
+    if (error == QAbstractSocket::RemoteHostClosedError)
+        return;
+
+    QString text;
+    switch (error) {
+    case QAbstractSocket::ConnectionRefusedError:
+        text = QStringLiteral("连接被拒绝：服务器未启动或端口不正确");
+        break;
+    case QAbstractSocket::HostNotFoundError:
+        text = QStringLiteral("找不到服务器地址，请检查主机名或 IP");
+        break;
+    case QAbstractSocket::SocketTimeoutError:
+        text = QStringLiteral("连接超时，请检查网络或服务器状态");
+        break;
+    default:
+        text = m_socket->errorString();
+        break;
+    }
+    emit socketError(text);
 }
 
 void ChatSocket::sendJson(const QJsonObject &obj)

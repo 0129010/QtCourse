@@ -40,7 +40,7 @@ private slots:
     void onConnected();
     void onDisconnected();
     void onLoginAccepted(int id, const QString &name);
-    void onLoginRejected(const QString &text);
+    void onServerError(const QString &text);
     void onSocketError(const QString &text);
     void onMessageReceived(const QJsonObject &message);
 
@@ -68,6 +68,8 @@ private:
 
     QString m_myName;
     bool m_loggedIn = false;
+    bool m_userDisconnect = false;
+    bool m_loginFailed = false;
 
     QStringList m_planSteps;
     int m_planIndex = 0;
